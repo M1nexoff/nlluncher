@@ -26,10 +26,12 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,10 +48,12 @@ import uz.m1nex.nolaglauncher.domain.model.GridConfig
 import uz.m1nex.nolaglauncher.domain.model.HomeGrid
 import uz.m1nex.nolaglauncher.ui.widgets.AppButton
 import uz.m1nex.nolaglauncher.utils.openHomeSettings
+import kotlin.math.roundToInt
 
 @Composable
 fun SettingsScreen(viewModel: SettingsViewModel) {
     val grid by viewModel.grid.collectAsStateWithLifecycle()
+    val iconScale by viewModel.iconScale.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var customOpen by remember { mutableStateOf(false) }
     val configuration = LocalConfiguration.current
@@ -89,7 +93,33 @@ fun SettingsScreen(viewModel: SettingsViewModel) {
             )
 
             Spacer(Modifier.height(24.dp))
-            Text(text = "Preview", style = MaterialTheme.typography.titleMedium)
+            Text(text = "Icon size", style = MaterialTheme.typography.headlineSmall)
+            Spacer(Modifier.height(16.dp))
+            var iconSliderValue by remember(iconScale) { mutableFloatStateOf(iconScale) }
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant
+                )
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = "${(iconSliderValue * 100).roundToInt()}%",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Slider(
+                        value = iconSliderValue,
+                        onValueChange = { iconSliderValue = it },
+                        onValueChangeFinished = { viewModel.setIconScale(iconSliderValue) },
+                        valueRange = HomeGrid.MIN_ICON_SCALE..HomeGrid.MAX_ICON_SCALE,
+                        steps = 9,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(24.dp))
+            Text(text = "Preview", style = MaterialTheme.typography.headlineSmall)
             Spacer(Modifier.height(8.dp))
 
             GridPreviewArea(

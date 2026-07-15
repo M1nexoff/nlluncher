@@ -35,15 +35,17 @@ class LauncherViewModel @Inject constructor(
             repository.observeHome(),
             favourites,
             settingsRepository.observeGrid(),
+            settingsRepository.observeIconScale(),
             firstSyncDone
-        ) { apps, favourites, grid, synced ->
+        ) { apps, favourites, grid, iconScale, synced ->
             if (apps.isEmpty() && favourites.isEmpty() && !synced) {
                 LauncherContract.State.Loading
             } else {
                 LauncherContract.State.Ready(
                     pages = buildPages(apps),
                     favourites = favourites,
-                    grid = grid
+                    grid = grid,
+                    iconScale = iconScale
                 )
             }
         }.stateIn(

@@ -3,7 +3,10 @@
 
 package uz.m1nex.nolaglauncher.ui.screens.launcher
 
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
@@ -18,6 +21,7 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventTimeoutCancellationException
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -75,11 +79,18 @@ fun dockInsertIndex(x: Float, dock: Rect, displayCount: Int): Int {
 fun rememberLauncherDragState(): LauncherDragState = remember { LauncherDragState() }
 
 /**
- * Makes a cell draggable after a long press. The pointer position reported by the gesture is local
- * to this cell, so it is added to the cell's own root offset ([positionInRoot]) to produce a
- * window-absolute coordinate that the ghost overlay and the dock hit-test can both reason about.
+ * Owns the whole touch interaction for one app cell so the outcomes are mutually exclusive:
+ *  - quick tap → [onTap] (launch),
+ *  - long press then move → drag ([onDrop] fires on release),
+ *  - long press then release without moving → [onShowMenu].
  *
- * Provides haptic feedback during drag interactions for better tactile user experience.
+ * A single gesture is used (rather than a separate clickable) precisely so a long press can never
+ * also register as a click — that double-firing is what made the app launch alongside the menu.
+ * [onPressChange] drives the press-scale, since there is no clickable interaction source to observe.
+ *
+ * The pointer position reported by the gesture is local to this cell, so it is added to the cell's
+ * own root offset ([positionInRoot]) to produce a window-absolute coordinate that the ghost overlay
+ * and the dock hit-test can both reason about. Haptics mark the long press, drop zones, and release.
  *
  * @author A'zamxo'ja Iskandarxo'jayev
  */
@@ -87,6 +98,9 @@ fun Modifier.draggableAppCell(
     app: HomeApp,
     fromFavourite: Boolean,
     dragState: LauncherDragState,
+    onPressChange: (Boolean) -> Unit,
+    onTap: () -> Unit,
+    onShowMenu: (DraggedItem, Offset) -> Unit,
     onDrop: (DraggedItem, Offset) -> Unit
 ): Modifier = composed {
     val view = LocalView.current
@@ -96,50 +110,75 @@ fun Modifier.draggableAppCell(
     this
         .onGloballyPositioned { cellRoot = it.positionInRoot() }
         .pointerInput(app.componentKey, fromFavourite, view) {
-            detectDragGesturesAfterLongPress(
-                onDragStart = { offset ->
-                    dragState.dragged = DraggedItem(app, fromFavourite)
-                    dragState.position = cellRoot + offset
-                    HapticUtils.performDragStart(view)
-                    lastHoverState = null
-                },
-                onDrag = { change, _ ->
-                    change.consume()
-                    dragState.position = cellRoot + change.position
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                onPressChange(true)
+                lastHoverState = null
+                try {
+                    var longPressed = false
+                    val up = try {
+                        withTimeout(viewConfiguration.longPressTimeoutMillis) {
+                            waitForUpOrCancellation()
+                        }
+                    } catch (_: PointerEventTimeoutCancellationException) {
+                        longPressed = true
+                        null
+                    }
 
-                    // Check if hovering over a new drop zone and provide feedback
-                    val currentPosition = dragState.position
-                    val dockBounds = dragState.dockBounds
-                    val currentHoverState = when {
-                        dockBounds != null && dockBounds.contains(currentPosition) -> "dock"
-                        else -> {
-                            dragState.pageBounds.entries.firstOrNull { (_, bounds) ->
-                                bounds.contains(currentPosition)
-                            }?.key
+                    if (!longPressed) {
+                        // Released (tap) or the pager consumed the move (scroll) before the timeout.
+                        if (up != null) {
+                            up.consume()
+                            onTap()
+                        }
+                        return@awaitEachGesture
+                    }
+
+                    HapticUtils.performDragStart(view)
+                    var dragging = false
+                    val completed = drag(down.id) { change ->
+                        if (!dragging) {
+                            dragging = true
+                            dragState.dragged = DraggedItem(app, fromFavourite)
+                        }
+                        dragState.position = cellRoot + change.position
+                        change.consume()
+
+                        // Check if hovering over a new drop zone and provide feedback
+                        val currentPosition = dragState.position
+                        val dockBounds = dragState.dockBounds
+                        val currentHoverState = when {
+                            dockBounds != null && dockBounds.contains(currentPosition) -> "dock"
+                            else -> {
+                                dragState.pageBounds.entries.firstOrNull { (_, bounds) ->
+                                    bounds.contains(currentPosition)
+                                }?.key
+                            }
+                        }
+                        if (currentHoverState != null && currentHoverState != lastHoverState) {
+                            HapticUtils.performHoverFeedback(view)
+                            lastHoverState = currentHoverState
                         }
                     }
 
-                    if (currentHoverState != null && currentHoverState != lastHoverState) {
-                        HapticUtils.performHoverFeedback(view)
-                        lastHoverState = currentHoverState
+                    if (dragging) {
+                        val item = dragState.dragged
+                        val dropPosition = dragState.position
+                        dragState.dragged = null
+                        if (completed && item != null) {
+                            onDrop(item, dropPosition)
+                            HapticUtils.performDropSuccess(view)
+                        } else {
+                            HapticUtils.performDropCancel(view)
+                        }
+                    } else {
+                        // Long-pressed without moving: open the context menu at the press point.
+                        onShowMenu(DraggedItem(app, fromFavourite), cellRoot + down.position)
                     }
-                },
-                onDragEnd = {
-                    val item = dragState.dragged
-                    val dropPosition = dragState.position
-                    dragState.dragged = null
-                    if (item != null) {
-                        onDrop(item, dropPosition)
-                        HapticUtils.performDropSuccess(view)
-                    }
-                    lastHoverState = null
-                },
-                onDragCancel = {
-                    dragState.dragged = null
-                    HapticUtils.performDropCancel(view)
-                    lastHoverState = null
+                } finally {
+                    onPressChange(false)
                 }
-            )
+            }
         }
 }
 
@@ -160,7 +199,9 @@ fun DragGhost(
                 .graphicsLayer {
                     translationX = dragState.position.x - half
                     translationY = dragState.position.y - (half * 2)
-                    alpha = 0.9f
+                    scaleX = 1.1f
+                    scaleY = 1.1f
+                    alpha = 0.95f
                 }
                 .size(iconSize)
         ) {

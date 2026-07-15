@@ -10,4 +10,7 @@ interface SettingsRepository {
     fun observeGrid(): Flow<GridConfig>
     suspend fun getGrid(): GridConfig
     suspend fun setGrid(columns: Int, rows: Int)
+
+    fun observeIconScale(): Flow<Float>
+    suspend fun setIconScale(scale: Float)
 }

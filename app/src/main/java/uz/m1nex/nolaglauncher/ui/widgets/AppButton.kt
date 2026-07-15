@@ -9,8 +9,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 
 @Composable
-fun AppButton(text: String, modifier: Modifier = Modifier, onClick: ()->Unit){
-    Button(onClick,modifier= modifier) {
+fun AppButton(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Button(onClick = onClick, modifier = modifier) {
         Text(text)
     }
 }

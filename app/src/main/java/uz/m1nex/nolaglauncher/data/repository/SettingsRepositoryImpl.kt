@@ -26,13 +26,31 @@ class SettingsRepositoryImpl @Inject constructor(
 
     override suspend fun setGrid(columns: Int, rows: Int) {
         settingsDao.upsert(
-            GridSettingsEntity(
-                id = 0,
+            currentOrDefault().copy(
                 columns = columns.coerceIn(HomeGrid.MIN, HomeGrid.MAX),
                 rows = rows.coerceIn(HomeGrid.MIN, HomeGrid.MAX)
             )
         )
     }
+
+    override fun observeIconScale(): Flow<Float> =
+        settingsDao.observe().map { it?.iconScale ?: HomeGrid.DEFAULT_ICON_SCALE }
+
+    override suspend fun setIconScale(scale: Float) {
+        settingsDao.upsert(
+            currentOrDefault().copy(
+                iconScale = scale.coerceIn(HomeGrid.MIN_ICON_SCALE, HomeGrid.MAX_ICON_SCALE)
+            )
+        )
+    }
+
+    private suspend fun currentOrDefault(): GridSettingsEntity =
+        settingsDao.get() ?: GridSettingsEntity(
+            id = 0,
+            columns = HomeGrid.DEFAULT.columns,
+            rows = HomeGrid.DEFAULT.rows,
+            iconScale = HomeGrid.DEFAULT_ICON_SCALE
+        )
 
     private fun GridSettingsEntity.toConfig() = GridConfig(columns = columns, rows = rows)
 }

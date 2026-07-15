@@ -14,7 +14,7 @@ import uz.m1nex.nolaglauncher.data.local.entity.IconEntity
 
 @Database(
     entities = [AppEntity::class, IconEntity::class, GridSettingsEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class LauncherDatabase : RoomDatabase() {

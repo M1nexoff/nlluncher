@@ -4,9 +4,18 @@
 package uz.m1nex.nolaglauncher.ui.screens.launcher
 
 import android.content.ComponentName
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,11 +40,14 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -52,21 +64,30 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import uz.m1nex.nolaglauncher.domain.model.GridConfig
 import uz.m1nex.nolaglauncher.domain.model.HomeApp
 import uz.m1nex.nolaglauncher.domain.model.HomeGrid
 import uz.m1nex.nolaglauncher.ui.theme.LauncherTokens
+import uz.m1nex.nolaglauncher.utils.openAppSettings
+import uz.m1nex.nolaglauncher.utils.uninstallApp
 
 private val GhostIconSize = 64.dp
 private val DockSlotWidth = 72.dp
+
+private data class AppMenuTarget(val item: DraggedItem, val anchor: Offset)
 
 @Composable
 fun LauncherScreen(viewModel: LauncherViewModel) {
@@ -100,6 +121,13 @@ private fun ReadyContent(
     val pageCount = 1 + state.pages.size
     val pagerState = rememberPagerState(pageCount = { pageCount })
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+
+    var menuTarget by remember { mutableStateOf<AppMenuTarget?>(null) }
+    val onRequestMenu: (DraggedItem, Offset) -> Unit = { item, anchor ->
+        menuTarget = AppMenuTarget(item, anchor)
+    }
+    BackHandler(enabled = menuTarget != null) { menuTarget = null }
 
     val onLaunch: (ComponentName) -> Unit = { onIntent(LauncherContract.Intent.LaunchApp(it)) }
     val onDrop: (DraggedItem, Offset) -> Unit = { item, position ->
@@ -127,14 +155,44 @@ private fun ReadyContent(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    // While an icon is held near the left/right edge, flip one page at a time so it can be
+    // dropped onto another screen. The widget page (pager index 0) is skipped as a drop target.
+    val edgeThresholdPx = with(LocalDensity.current) { 40.dp.toPx() }
+    var contentBounds by remember { mutableStateOf<Rect?>(null) }
+    val isDragging = dragState.dragged != null
+    LaunchedEffect(isDragging) {
+        if (!isDragging) return@LaunchedEffect
+        while (true) {
+            contentBounds?.let { bounds ->
+                val x = dragState.position.x
+                val page = pagerState.currentPage
+                when {
+                    x > bounds.right - edgeThresholdPx && page < pageCount - 1 ->
+                        pagerState.animateScrollToPage(page + 1)
+
+                    x < bounds.left + edgeThresholdPx && page > 1 ->
+                        pagerState.animateScrollToPage(page - 1)
+                }
+            }
+            delay(600)
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onGloballyPositioned { contentBounds = it.boundsInRoot() }
+    ) {
         Column(modifier = Modifier.fillMaxSize()) {
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f),
-                beyondViewportPageCount = 1
+                    .weight(1f)
+                    .systemGestureExclusion(),
+                // Keep every page composed during a drag so the origin cell (which owns the drag
+                // gesture) is never disposed when the pager flips across several screens.
+                beyondViewportPageCount = if (isDragging) pageCount else 1
             ) { pagerIndex ->
                 if (pagerIndex == 0) {
                     WidgetPage(modifier = Modifier.fillMaxSize())
@@ -144,9 +202,11 @@ private fun ReadyContent(
                         dataPage = dataPage,
                         apps = state.pages[dataPage],
                         grid = state.grid,
+                        iconScale = state.iconScale,
                         loadIcon = loadIcon,
                         onLaunch = onLaunch,
                         dragState = dragState,
+                        onRequestMenu = onRequestMenu,
                         onDrop = onDrop
                     )
                 }
@@ -163,15 +223,43 @@ private fun ReadyContent(
 
             FavouriteDock(
                 favourites = state.favourites,
+                iconScale = state.iconScale,
                 loadIcon = loadIcon,
                 onLaunch = onLaunch,
                 dragState = dragState,
+                onRequestMenu = onRequestMenu,
                 onDrop = onDrop
             )
         }
 
         DragGhost(dragState = dragState, iconSize = GhostIconSize) { app ->
             AppIcon(app = app, loadIcon = loadIcon, modifier = Modifier.fillMaxSize())
+        }
+
+        menuTarget?.let { target ->
+            AppContextMenu(
+                target = target,
+                bounds = contentBounds,
+                canAddFavourite = state.favourites.size < HomeGrid.MAX_FAVOURITES,
+                onAppInfo = {
+                    context.openAppSettings(target.item.app.packageName)
+                    menuTarget = null
+                },
+                onToggleFavourite = {
+                    val app = target.item.app
+                    if (target.item.fromFavourite) {
+                        onIntent(LauncherContract.Intent.RemoveFromFavourite(app.componentKey))
+                    } else {
+                        onIntent(LauncherContract.Intent.AddToFavouriteAt(app.componentKey, state.favourites.size))
+                    }
+                    menuTarget = null
+                },
+                onUninstall = {
+                    context.uninstallApp(target.item.app.packageName)
+                    menuTarget = null
+                },
+                onDismiss = { menuTarget = null }
+            )
         }
     }
 }
@@ -181,9 +269,11 @@ private fun AppPage(
     dataPage: Int,
     apps: List<HomeApp>,
     grid: GridConfig,
+    iconScale: Float,
     loadIcon: suspend (HomeApp) -> ImageBitmap?,
     onLaunch: (ComponentName) -> Unit,
     dragState: LauncherDragState,
+    onRequestMenu: (DraggedItem, Offset) -> Unit,
     onDrop: (DraggedItem, Offset) -> Unit
 ) {
     val byPosition = remember(apps) { apps.associateBy { it.position } }
@@ -228,9 +318,11 @@ private fun AppPage(
                         AppCell(
                             app = app,
                             fromFavourite = false,
+                            iconScale = iconScale,
                             loadIcon = loadIcon,
                             onLaunch = onLaunch,
                             dragState = dragState,
+                            onRequestMenu = onRequestMenu,
                             onDrop = onDrop
                         )
                     }
@@ -247,13 +339,26 @@ private fun HoverHighlight(
     cellWidth: Dp,
     cellHeight: Dp
 ) {
-    val index = hoveredCell.value ?: return
-    val row = index / grid.columns
-    val column = index % grid.columns
+    val index = hoveredCell.value
+    var lastCell by remember { mutableStateOf(0) }
+    if (index != null && index != lastCell) lastCell = index
+
+    val alpha by animateFloatAsState(
+        targetValue = if (index != null) 1f else 0f,
+        animationSpec = tween(durationMillis = 160),
+        label = "hoverAlpha"
+    )
+    if (alpha == 0f) return
+
+    val row = lastCell / grid.columns
+    val column = lastCell % grid.columns
+    val x by animateDpAsState(targetValue = cellWidth * column, label = "hoverX")
+    val y by animateDpAsState(targetValue = cellHeight * row, label = "hoverY")
     Box(
         modifier = Modifier
-            .offset(x = cellWidth * column, y = cellHeight * row)
+            .offset(x = x, y = y)
             .size(width = cellWidth, height = cellHeight)
+            .alpha(alpha)
             .padding(6.dp)
             .clip(RoundedCornerShape(18.dp))
             .background(LauncherTokens.CellHighlight)
@@ -275,9 +380,11 @@ private data object DockGap : DockEntry {
 @Composable
 private fun FavouriteDock(
     favourites: List<HomeApp>,
+    iconScale: Float,
     loadIcon: suspend (HomeApp) -> ImageBitmap?,
     onLaunch: (ComponentName) -> Unit,
     dragState: LauncherDragState,
+    onRequestMenu: (DraggedItem, Offset) -> Unit,
     onDrop: (DraggedItem, Offset) -> Unit
 ) {
     val dragged = dragState.dragged
@@ -298,13 +405,25 @@ private fun FavouriteDock(
         }
     }
 
+    val dockHovered = dragged != null &&
+        dragState.dockBounds?.contains(dragState.position) == true
+    val dockBgAlpha by animateFloatAsState(
+        targetValue = if (dockHovered) 0.26f else 0.14f,
+        label = "dockBg"
+    )
+    val dockBorder by animateColorAsState(
+        targetValue = if (dockHovered) LauncherTokens.OnWallpaper.copy(alpha = 0.5f) else Color.Transparent,
+        label = "dockBorder"
+    )
+
     LazyRow(
         modifier = Modifier
             .fillMaxWidth()
             .height(96.dp)
             .padding(horizontal = 12.dp, vertical = 8.dp)
             .clip(MaterialTheme.shapes.large)
-            .background(LauncherTokens.DockBackground)
+            .background(Color.White.copy(alpha = dockBgAlpha))
+            .border(1.dp, dockBorder, MaterialTheme.shapes.large)
             .dockDropTarget(dragState)
             .padding(horizontal = 8.dp),
         horizontalArrangement = Arrangement.Center,
@@ -347,9 +466,11 @@ private fun FavouriteDock(
                     AppCell(
                         app = entry.app,
                         fromFavourite = true,
+                        iconScale = iconScale,
                         loadIcon = loadIcon,
                         onLaunch = onLaunch,
                         dragState = dragState,
+                        onRequestMenu = onRequestMenu,
                         onDrop = onDrop
                     )
                 }
@@ -362,17 +483,39 @@ private fun FavouriteDock(
 private fun AppCell(
     app: HomeApp,
     fromFavourite: Boolean,
+    iconScale: Float,
     loadIcon: suspend (HomeApp) -> ImageBitmap?,
     onLaunch: (ComponentName) -> Unit,
     dragState: LauncherDragState,
+    onRequestMenu: (DraggedItem, Offset) -> Unit,
     onDrop: (DraggedItem, Offset) -> Unit
 ) {
     val isDragged = dragState.dragged?.app?.componentKey == app.componentKey
+    var pressed by remember { mutableStateOf(false) }
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.86f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "appCellPress"
+    )
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .draggableAppCell(app, fromFavourite, dragState, onDrop)
-            .clickable { onLaunch(app.componentName) }
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
+            .draggableAppCell(
+                app = app,
+                fromFavourite = fromFavourite,
+                dragState = dragState,
+                onPressChange = { pressed = it },
+                onTap = { onLaunch(app.componentName) },
+                onShowMenu = onRequestMenu,
+                onDrop = onDrop
+            )
             .padding(4.dp)
             .alpha(if (isDragged) 0.3f else 1f),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -388,7 +531,7 @@ private fun AppCell(
                 app = app,
                 loadIcon = loadIcon,
                 modifier = Modifier
-                    .fillMaxHeight()
+                    .fillMaxHeight(iconScale.coerceIn(0.2f, 1f))
                     .aspectRatio(1f)
             )
         }
@@ -441,22 +584,110 @@ private fun PagerDots(
     ) {
         repeat(pageCount) { index ->
             val selected = index == currentPage
+            val dotWidth by animateDpAsState(
+                targetValue = if (selected) 22.dp else 7.dp,
+                label = "dotWidth"
+            )
+            val dotColor by animateColorAsState(
+                targetValue = if (selected) LauncherTokens.DotSelected else LauncherTokens.DotUnselected,
+                label = "dotColor"
+            )
             Box(
                 modifier = Modifier
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
                     ) { onDotClick(index) }
-                    .padding(horizontal = 7.dp, vertical = 16.dp),
+                    .padding(horizontal = 5.dp, vertical = 16.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Box(
                     modifier = Modifier
-                        .size(if (selected) 9.dp else 7.dp)
+                        .height(7.dp)
+                        .width(dotWidth)
                         .clip(CircleShape)
-                        .background(if (selected) LauncherTokens.DotSelected else LauncherTokens.DotUnselected)
+                        .background(dotColor)
                 )
             }
         }
     }
+}
+
+@Composable
+private fun AppContextMenu(
+    target: AppMenuTarget,
+    bounds: Rect?,
+    canAddFavourite: Boolean,
+    onAppInfo: () -> Unit,
+    onToggleFavourite: () -> Unit,
+    onUninstall: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val menuWidth = 224.dp
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.32f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { onDismiss() }
+    ) {
+        Card(
+            modifier = Modifier
+                .width(menuWidth)
+                .offset {
+                    val b = bounds ?: return@offset IntOffset.Zero
+                    val wPx = menuWidth.toPx()
+                    val hPx = 220.dp.toPx()
+                    val x = (target.anchor.x - b.left).coerceIn(0f, (b.width - wPx).coerceAtLeast(0f))
+                    val y = (target.anchor.y - b.top).coerceIn(0f, (b.height - hPx).coerceAtLeast(0f))
+                    IntOffset(x.toInt(), y.toInt())
+                }
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {},
+            elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
+        ) {
+            Column(modifier = Modifier.padding(vertical = 8.dp)) {
+                Text(
+                    text = target.item.app.label,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                )
+                MenuRow(text = "App info", onClick = onAppInfo)
+                MenuRow(
+                    text = if (target.item.fromFavourite) "Remove from dock" else "Add to dock",
+                    onClick = onToggleFavourite,
+                    enabled = target.item.fromFavourite || canAddFavourite
+                )
+                MenuRow(text = "Uninstall", onClick = onUninstall)
+            }
+        }
+    }
+}
+
+@Composable
+private fun MenuRow(
+    text: String,
+    onClick: () -> Unit,
+    enabled: Boolean = true
+) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.bodyLarge,
+        color = if (enabled) {
+            MaterialTheme.colorScheme.onSurface
+        } else {
+            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+        },
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (enabled) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+    )
 }

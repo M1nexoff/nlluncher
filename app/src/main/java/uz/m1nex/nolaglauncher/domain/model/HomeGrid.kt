@@ -8,6 +8,11 @@ object HomeGrid {
     const val MAX = 12
     const val MAX_FAVOURITES = 5
 
+    /** Icon size as a fraction of the grid cell. 1.0 fills the cell; lower values shrink the icon. */
+    const val MIN_ICON_SCALE = 0.5f
+    const val MAX_ICON_SCALE = 1f
+    const val DEFAULT_ICON_SCALE = 1f
+
     val DEFAULT = GridConfig(columns = 4, rows = 5)
 
     val PRESETS = listOf(

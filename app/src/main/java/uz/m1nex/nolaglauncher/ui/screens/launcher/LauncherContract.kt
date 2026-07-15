@@ -13,7 +13,8 @@ class LauncherContract {
         data class Ready(
             val pages: List<List<HomeApp>>,
             val favourites: List<HomeApp>,
-            val grid: GridConfig
+            val grid: GridConfig,
+            val iconScale: Float
         ) : State
     }
 

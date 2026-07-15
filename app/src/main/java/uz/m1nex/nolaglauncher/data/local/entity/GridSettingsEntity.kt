@@ -10,5 +10,6 @@ import androidx.room.PrimaryKey
 data class GridSettingsEntity(
     @PrimaryKey val id: Int = 0,
     val columns: Int,
-    val rows: Int
+    val rows: Int,
+    val iconScale: Float = 1f
 )

@@ -27,7 +27,18 @@ class SettingsViewModel @Inject constructor(
             initialValue = HomeGrid.DEFAULT
         )
 
+    val iconScale: StateFlow<Float> = settingsRepository.observeIconScale()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = HomeGrid.DEFAULT_ICON_SCALE
+        )
+
     fun setGrid(columns: Int, rows: Int) {
         viewModelScope.launch { settingsRepository.setGrid(columns, rows) }
+    }
+
+    fun setIconScale(scale: Float) {
+        viewModelScope.launch { settingsRepository.setIconScale(scale) }
     }
 }
